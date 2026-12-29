@@ -61,7 +61,13 @@ img.preview{display:block;max-width:100%;max-height:340px;margin:0 auto 12px;bor
     <h2 id="formTitle">Vérifiez le reçu</h2>
     <img class="preview" id="preview" alt="Photo du reçu">
     <div id="reading" class="mute"></div>
+    <details class="mute" style="margin-bottom:10px"><summary>Lecture fausse ? Coller le texte de Google Lens</summary>
+      <label class="f">Texte copié depuis Lens ou Texte en direct<textarea id="paste" rows="4" style="display:block;width:100%;font:inherit"></textarea></label>
+      <button type="button" id="usePaste">Remplir les champs</button>
+    </details>
+    <details id="rawBox" class="mute" hidden><summary>Texte lu sur le reçu</summary><pre id="raw" style="white-space:pre-wrap"></pre></details>
     <label class="f">Prestataire<input id="vendor" autocomplete="off"></label>
+    <div id="chips" style="margin-bottom:10px"></div>
     <div class="two">
       <label class="f">Montant TTC payé (€)<input id="amount" inputmode="decimal"></label>
       <label class="f">Part employeur ce jour (€)<input id="employer" inputmode="decimal"></label>
@@ -193,7 +199,7 @@ function openForm(r){
   const blob=r?.photo??photo;const src=blob?URL.createObjectURL(blob):"";
   $("preview").hidden=!src;if(src)$("preview").src=src;
   $("del").hidden=!r;$("del").textContent="Supprimer";
-  $("formMsg").hidden=true;$("reading").textContent="";$("save").disabled=false;calc();
+  $("formMsg").hidden=true;$("reading").textContent="";$("chips").replaceChildren();$("rawBox").hidden=true;$("paste").value="";$("save").disabled=false;calc();
 }
 function closeForm(){
   readCtl=null;edit=null;photo=null;
@@ -204,41 +210,91 @@ async function onFile(e){
   try{photo=await shrink(f)}catch{status("Image illisible. Essayez une photo JPEG ou PNG.");return}
   openForm(null);read();
 }
+function findAmounts(text){
+  const lines=text.split("\n").map(l=>l.trim()).filter(Boolean);
+  const clean=l=>l.replace(/(?<=\d)[Oo]|[Oo](?=\d*[.,]\d)/g,"0").replace(/(\d)\s*([.,·'])\s*(\d{2})(?!\d)/g,"$1.$3");
+  const nums=(l,loose)=>{
+    let c=clean(l);
+    if(loose&&!/\d\.\d\d/.test(c))c=c.replace(/(?<![\d.\/:])(\d{1,3}) (\d{2})(?![\d.\/:%])/g,"$1.$2");
+    return [...c.matchAll(/(?<![\d.\/])(\d{1,4})\.(\d{2})(?!\d|\s*%|[.\/]\d)/g)].map(m=>Number(m[1]+"."+m[2])).filter(n=>n>0&&n<1000);
+  };
+  const score=new Map(),add=(n,p)=>score.set(n,Math.max(score.get(n)??-99,p));
+  const seen=new Map();
+  lines.forEach((l,i)=>{
+    const strong=/(net|reste)\s*[àa]\s*p|t[o0]ta[l1i]\s*(ttc|[àa]\s*p|eur|€)|montant\s*(ttc|d[ûu]|r[ée]el|=)|[àa]\s*pay/i.test(l);
+    const total=/t[o0]t[a4][l1i]|somme/i.test(l),pay=/\b(cb|carte|montant|visa|mastercard|sans contact|d[ée]bit|esp[èe]ces|ticket.?resto)\b/i.test(l);
+    const bad=/(\bh\.?t\b|t\.?v\.?a|sous.?t|rendu|remise|dont)/i.test(l)&&!/ttc/i.test(l);
+    const rank=bad?-5:strong?6:total?5:pay?4:/€|eur/i.test(l)?2:1;
+    let found=nums(l,rank>=4);
+    if(!found.length&&rank>=4)found=nums(lines[i+1]??"",true);
+    for(const n of found){add(n,rank);seen.set(n,(seen.get(n)??0)+1)}
+  });
+  return [...score].map(([n,p])=>[n,p+Math.min(seen.get(n)-1,2)*1.5]).sort((a,b)=>b[1]-a[1]||b[0]-a[0]);
+}
 function parseReceipt(text){
   const lines=text.split("\n").map(l=>l.trim()).filter(Boolean);
-  const amounts=l=>[...l.replace(/(\d)\s*([.,])\s*(\d{2})(?!\d)/g,"$1$2$3").matchAll(/(?<![\d.,\/])(\d{1,4})[.,](\d{2})(?![\d%.,\/]|\s*%)/g)].map(m=>Number(m[1]+"."+m[2]));
-  let amount=null;
-  for(const re of [/(net|reste)\s*[àa]\s*payer|total\s*ttc|montant\s*(ttc|d[ûu])/i,/total|[àa]\s*payer/i,/\b(cb|carte|montant|visa|mastercard|esp[èe]ces)\b/i]){
-    for(const l of lines){
-      if(!re.test(l)||/\bh\.?t\b|t\.?v\.?a|sous.?total|rendu/i.test(l)&&!/ttc/i.test(l))continue;
-      const a=amounts(l);if(a.length)amount=Math.max(...a);
-    }
-    if(amount!==null)break;
-  }
+  const amounts=findAmounts(text),amount=amounts.length&&amounts[0][1]>0?amounts[0][0]:null;
   let date=null;
   const d=text.match(/(?<!\d)([0-3]?\d)[\/.\-]([01]?\d)[\/.\-](20\d\d|\d\d)(?!\d)/);
   if(d){const y=d[3].length===2?"20"+d[3]:d[3],iso=y+"-"+d[2].padStart(2,"0")+"-"+d[1].padStart(2,"0");const t=new Date(iso);if(!isNaN(t)&&t.toISOString().startsWith(iso))date=iso}
   const h=text.match(/(?<![\d.,])([01]?\d|2[0-3])\s?[:hH]\s?([0-5]\d)(?!\d)/);
   const vendor=lines.find(l=>(l.match(/[A-Za-zÀ-ÿ]/g)||[]).length>=4&&!/ticket|facture|bienvenue|duplicata|merci|^table/i.test(l))||null;
-  return {vendor,amount,date,time:h?h[1].padStart(2,"0")+":"+h[2]:null};
+  return {vendor,amount,candidates:amounts.filter(a=>a[1]>0).slice(0,5).map(a=>a[0]),date,time:h?h[1].padStart(2,"0")+":"+h[2]:null};
+}
+/* noir et blanc à seuil local : efface les ombres et renforce l'encre pâle */
+async function clean(blob){
+  const img=await createImageBitmap(blob),k=Math.min(2,Math.max(1,1600/img.width));
+  const c=document.createElement("canvas"),w=c.width=Math.round(img.width*k),h=c.height=Math.round(img.height*k);
+  const g=c.getContext("2d",{willReadFrequently:true});g.drawImage(img,0,0,w,h);
+  const d=g.getImageData(0,0,w,h),p=d.data,gray=new Uint8Array(w*h),W=w+1,sum=new Float64Array(W*(h+1));
+  for(let y=0;y<h;y++){let row=0;for(let x=0;x<w;x++){const i=y*w+x,v=(p[i*4]*3+p[i*4+1]*6+p[i*4+2])/10|0;gray[i]=v;row+=v;sum[(y+1)*W+x+1]=sum[y*W+x+1]+row}}
+  const r=Math.max(12,w/40|0);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const a=Math.max(0,x-r),b=Math.min(w,x+r+1),t=Math.max(0,y-r),u=Math.min(h,y+r+1);
+    const mean=(sum[u*W+b]-sum[t*W+b]-sum[u*W+a]+sum[t*W+a])/((b-a)*(u-t));
+    const i=y*w+x,v=gray[i]<mean*.87?0:255;p[i*4]=p[i*4+1]=p[i*4+2]=v;
+  }
+  g.putImageData(d,0,0);return c;
+}
+function chips(values){
+  const box=$("chips");box.replaceChildren();
+  if(!values.length)return;
+  box.append(el("p","Montants repérés, touchez le bon :","mute"));
+  const row=el("div",null,"row");
+  for(const n of values){const b=el("button",eur(n));b.type="button";b.onclick=()=>{$("amount").value=dec(n);calc()};row.append(b)}
+  box.append(row);
 }
 let ocr;
 function loadOcr(){
   return ocr??=new Promise((ok,ko)=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";s.onload=ok;s.onerror=ko;document.head.append(s)})
-    .then(()=>Tesseract.createWorker("fra")).catch(e=>{ocr=null;throw e});
+    .then(()=>Tesseract.createWorker("fra")).then(async w=>{await w.setParameters({tessedit_pageseg_mode:"4",preserve_interword_spaces:"1"});return w}).catch(e=>{ocr=null;throw e});
 }
 async function read(){
   const say=t=>$("reading").textContent=t;
   const ctl=readCtl={};say("Lecture du reçu en cours… La première fois, le module de lecture se télécharge.");
   try{
-    const {data}=await (await loadOcr()).recognize(photo);
+    const worker=await loadOcr();
+    let text=(await worker.recognize(await clean(photo))).data.text,r=parseReceipt(text);
+    if(!r.amount||!r.date||!r.vendor||!r.time){
+      const raw=(await worker.recognize(photo)).data.text,o=parseReceipt(raw);
+      text+="\n"+raw;const all=parseReceipt(text);
+      r={vendor:r.vendor||o.vendor,date:r.date||o.date,time:r.time||o.time,amount:all.amount,candidates:all.candidates};
+    }
     if(ctl!==readCtl)return;
-    const r=parseReceipt(data.text);
+    chips(r.candidates);$("raw").textContent=text;$("rawBox").hidden=false;
     const fill=(id,v)=>{if(v&&!$(id).value)$(id).value=v};
     fill("vendor",r.vendor?.slice(0,120));fill("amount",r.amount?dec(r.amount):"");fill("date",r.date);fill("time",r.time);
     say("Lecture automatique à vérifier : comparez chaque champ avec la photo.");calc();
   }catch{if(ctl===readCtl)say("Lecture impossible (connexion ?). Saisissez les champs à la main.")}
 }
+$("usePaste").onclick=()=>{
+  const text=$("paste").value;if(!text.trim())return;
+  readCtl=null;const r=parseReceipt(text);
+  const put=(id,v)=>{if(v)$(id).value=v};
+  put("vendor",r.vendor?.slice(0,120));put("amount",r.amount?dec(r.amount):"");put("date",r.date);put("time",r.time);
+  chips(r.candidates);calc();
+  $("reading").textContent=r.amount?"Champs remplis depuis le texte collé : vérifiez-les.":"Aucun montant trouvé dans ce texte : saisissez-le à la main.";
+};
 function calc(){
   const amount=num($("amount").value),date=$("date").value,emp=num($("employer").value)||0;
   if(!(amount>0)||!date){$("calc").textContent="";return}
