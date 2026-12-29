@@ -1,0 +1,24 @@
+MES REÇUS DE DÉJEUNER - version autonome
+
+1. METTRE EN LIGNE (une seule fois, sur ordinateur)
+   Décompressez le ZIP. Avec GitHub Pages :
+   a. Créez un compte sur github.com, puis un dépôt public (par exemple "recus").
+   b. Dans le dépôt : "Add file" > "Upload files", déposez TOUS les fichiers du dossier, validez.
+   c. "Settings" > "Pages" > Source "Deploy from a branch", branche "main", dossier "/ (root)".
+   d. Après quelques minutes, l'adresse du site s'affiche sur cette page.
+   Le dépôt public contient seulement l'application, aucun reçu.
+
+2. INSTALLER (chaque personne)
+   iPhone : ouvrir l'adresse dans Safari > Partager > "Sur l'écran d'accueil".
+   Android : ouvrir l'adresse dans Chrome > menu > "Ajouter à l'écran d'accueil".
+   Installez AVANT de saisir des reçus, puis utilisez toujours l'icône.
+
+3. UTILISER
+   - La première lecture de reçu nécessite internet (téléchargement du module Tesseract
+     depuis cdn.jsdelivr.net). La photo est lue sur le téléphone.
+   - Vérifiez toujours les champs lus.
+   - Export > "Sauvegarder tout" chaque mois. Rangez le fichier hors du téléphone.
+   - Gardez les reçus papier.
+
+Les montants de référence sont modifiables dans Réglages. Outil d'aide : chacun reste
+responsable de sa déclaration.
