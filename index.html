@@ -126,6 +126,14 @@ img.preview{display:block;max-width:100%;max-height:340px;margin:0 auto 12px;bor
     <button class="primary" type="submit">Enregistrer les réglages</button>
     <p class="mute" id="sMsg"></p>
   </form>
+  <form class="card" id="driveForm" novalidate>
+    <h2>Archivage automatique Google Drive</h2>
+    <label class="f">Adresse du script (se termine par /exec)<input id="dUrl" type="url" autocomplete="off"></label>
+    <label class="f">Code secret<input id="dCode" type="password" autocomplete="off"></label>
+    <button class="primary" type="submit">Tester et activer</button>
+    <button type="button" id="dSend">Envoyer maintenant</button>
+    <p class="mute" id="dMsg" role="status" style="margin-top:10px"></p>
+  </form>
   <p class="mute" id="storage" style="margin-top:10px"></p>
 </section>
 </main>
@@ -170,10 +178,56 @@ async function init(){
   try{
     const o=indexedDB.open("recus-dejeuner",1);
     o.onupgradeneeded=()=>{o.result.createObjectStore("recus",{keyPath:"id"});o.result.createObjectStore("meta")};
-    idb=await req(o);await load();status("");
+    idb=await req(o);
+    drive=await tx("readonly",(r,m)=>req(m.get("drive"))).then(x=>x)||null;
+    if(drive){$("dUrl").value=drive.url;$("dCode").value=drive.code}
+    await load();status("");sync();
     navigator.storage?.persist?.();
   }catch{status("Archive indisponible. Quittez la navigation privée puis rouvrez l'application.")}
 }
+
+/* ---------- Google Drive ---------- */
+let drive=null,syncing=false,again=false,driveError="";
+const b64=blob=>new Promise((ok,ko)=>{const f=new FileReader();f.onload=()=>ok(f.result.split(",")[1]);f.onerror=()=>ko(f.error);f.readAsDataURL(blob)});
+async function callDrive(cfg,body){
+  const res=await fetch(cfg.url,{method:"POST",body:JSON.stringify({...body,code:cfg.code})});
+  const j=await res.json();if(!j.ok)throw new Error(j.erreur==="code"?"Code secret refusé.":"Le script a signalé une erreur.");
+}
+function driveState(){
+  if(!drive){$("dMsg").textContent="Non activé.";return}
+  const n=receipts.filter(r=>!r.synced).length;
+  $("dMsg").textContent=(n?n+" reçu(s) en attente d'envoi.":"Tous les reçus sont sur Drive.")+(driveError?" "+driveError:"");
+}
+async function sync(){
+  if(!drive)return;
+  if(syncing){again=true;return}
+  syncing=true;driveError="";
+  try{
+    for(const r of receipts.filter(r=>!r.synced)){
+      const {photo:p,synced,...recu}=r;
+      await callDrive(drive,{recu,photo:p?await b64(p):null});
+      // ne marque envoyé que si le reçu n'a pas changé pendant l'envoi
+      await tx("readwrite",s=>{const q=s.get(r.id);q.onsuccess=()=>{const cur=q.result;if(cur&&cur.modified===r.modified)s.put({...cur,synced:true})}});
+    }
+  }catch(e){driveError=e instanceof TypeError||e instanceof SyntaxError?"Envoi impossible : réseau, ou script mal déployé.":e.message}
+  syncing=false;await load();
+  if(again){again=false;sync()}
+}
+$("driveForm").onsubmit=async e=>{
+  e.preventDefault();
+  const cfg={url:$("dUrl").value.trim(),code:$("dCode").value.trim()},say=t=>$("dMsg").textContent=t;
+  if(!idb)return say("Archive indisponible.");
+  if(!cfg.url&&!cfg.code){await tx("readwrite",(r,m)=>m.delete("drive"));drive=null;render();return say("Archivage Drive désactivé.")}
+  if(!/^https:\/\/script\.google\.com\/.+\/exec$/.test(cfg.url)||cfg.code.length<12)return say("Vérifiez l'adresse (…/exec) et le code (12 caractères minimum).");
+  say("Test en cours…");
+  try{await callDrive(cfg,{action:"test"})}catch(err){return say("Échec du test. "+(err instanceof TypeError||err instanceof SyntaxError?"Vérifiez le déploiement : accès « Tout le monde ».":err.message))}
+  const changed=drive?.url!==cfg.url;
+  await tx("readwrite",(r,m)=>{m.put(cfg,"drive");if(changed)receipts.forEach(x=>r.put({...x,synced:false}))});
+  drive=cfg;await load();sync();
+};
+$("dSend").onclick=sync;
+addEventListener("online",sync);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)sync()});
 
 /* ---------- saisie ---------- */
 async function shrink(file){
@@ -321,9 +375,10 @@ $("form").onsubmit=async e=>{
       if(receipts.some(r=>r.hash===rec.hash))throw new Error("Cette photo est déjà archivée.");
       rec.photo=photo;
     }
+    rec.synced=false;
     rec.id=edit?.id??"r"+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
     await tx("readwrite",r=>r.put(rec));await load();
-    closeForm();warned="";show("list");
+    closeForm();warned="";show("list");sync();
   }catch(err){
     warn("Non enregistré. "+(err.message||"Réessayez."));$("save").disabled=false;
   }
@@ -352,7 +407,7 @@ function render(){
     }
     const b=el("button",null,"item");
     if(r.photo){const i=el("img");i.src=URL.createObjectURL(r.photo);i.alt="";i.loading="lazy";b.append(i)}
-    const g=el("span",null,"g");g.append(el("strong",r.vendor),el("br"),el("span",frDate(r.date)+" "+r.time+(r.photo?"":" · sans photo"),"mute"));
+    const g=el("span",null,"g");g.append(el("strong",r.vendor),el("br"),el("span",frDate(r.date)+" "+r.time+(r.photo?"":" · sans photo")+(drive?(r.synced?" · sur Drive":" · à envoyer"):""),"mute"));
     const n=el("span",null,"num");n.append(el("strong",eur(r.amount)),el("br"),el("span","déd. "+eur(deductible(r)),"mute"));
     b.append(g,n);b.onclick=()=>{photo=null;openForm(r);show("add")};box.append(b);
   }
@@ -360,7 +415,7 @@ function render(){
   const years=[...new Set([String(new Date().getFullYear()),...receipts.map(r=>r.date.slice(0,4))])].sort().reverse();
   sel.replaceChildren(...years.map(y=>new Option(y,y)));
   sel.value=years.includes(cur)?cur:years[0];
-  summary();
+  summary();driveState();
 }
 const ofYear=()=>receipts.filter(r=>r.date.startsWith($("year").value)).reverse();
 function summary(){
@@ -429,7 +484,7 @@ $("backup").onclick=async()=>{
   try{
     const enc=new TextEncoder(),files=[],meta=[];
     for(const r of receipts){
-      const {photo:p,...m}=r;meta.push({...m,photo:!!p});
+      const {photo:p,synced,...m}=r;meta.push({...m,photo:!!p});
       if(p)files.push(["photos/"+r.id+".jpg",new Uint8Array(await p.arrayBuffer())]);
     }
     files.push(["sauvegarde.json",enc.encode(JSON.stringify({settings,receipts:meta}))]);
